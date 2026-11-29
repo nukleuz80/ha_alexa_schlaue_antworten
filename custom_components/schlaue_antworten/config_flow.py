@@ -27,6 +27,7 @@ from .const import (
     CONF_ENABLE_DIRECT_QUERY,
     CONF_ENABLE_HA_CONTEXT,
     CONF_ENABLE_LOGGING,
+    CONF_CURRENT_AGENT,
     CONF_FALLBACK_AGENT,
     CONF_FOLLOWUP_PROMPT,
     CONF_GOODBYE_TEXT,
@@ -55,6 +56,7 @@ from .const import (
     DEFAULT_ENABLE_DIRECT_QUERY,
     DEFAULT_ENABLE_HA_CONTEXT,
     DEFAULT_ENABLE_LOGGING,
+    DEFAULT_CURRENT_AGENT,
     DEFAULT_FALLBACK_AGENT,
     DEFAULT_FOLLOWUP_PROMPT,
     DEFAULT_GOODBYE_TEXT,
@@ -173,9 +175,11 @@ class SchlaueAntwortenOptionsFlow(config_entries.OptionsFlow):
             else:
                 # Options of the other steps (skill, Echos, Claude) live in the
                 # same entry and must survive
-                return self.async_create_entry(
-                    title="", data={**self.config_entry.options, **user_input}
-                )
+                data = {**self.config_entry.options, **user_input}
+                # An emptied optional agent is missing from the form answer
+                if CONF_CURRENT_AGENT not in user_input:
+                    data[CONF_CURRENT_AGENT] = ""
+                return self.async_create_entry(title="", data=data)
 
         data_schema = vol.Schema(
             {
@@ -198,6 +202,17 @@ class SchlaueAntwortenOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     CONF_FALLBACK_AGENT,
                     default=opts.get(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT),
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="conversation")
+                ),
+                vol.Optional(
+                    CONF_CURRENT_AGENT,
+                    description={
+                        "suggested_value": opts.get(
+                            CONF_CURRENT_AGENT, DEFAULT_CURRENT_AGENT
+                        )
+                        or None
+                    },
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="conversation")
                 ),

@@ -53,6 +53,7 @@
           "voice_path": "Voice path (how Alexa hands over the question)",
           "primary_agent": "Primary AI agent",
           "fallback_agent": "Fallback AI agent (used during outage/high demand)",
+          "current_agent": "Agent for current questions (with web search, optional)",
           "primary_timeout": "Time limit for the primary agent (seconds)",
           "answer_budget": "Time budget until the answer (seconds)",
           "default_echo": "Default Echo media player (fallback)",
@@ -78,6 +79,7 @@
         },
         "data_description": {
           "voice_path": "Community: the previous path via the Actionable Notifications skill. Own skill: your Alexa skill „Schlaufuchs“ calls Home Assistant directly and speaks the answer at once. Both: both paths are active at the same time.",
+          "current_agent": "Questions about current events (today, yesterday, results, news, opening hours …) go to this agent first; the primary agent steps in if needed. Meant for a Google agent with Google Search turned on. Empty = off.",
           "primary_timeout": "If the primary agent has not answered by then, the fallback agent starts in parallel and the first valid answer wins. 0 = fallback agent only on an error.",
           "answer_budget": "If no agent has answered by then, Alexa says the text for slow answers and the answer follows as a push message to your phone. 0 = no time budget."
         }

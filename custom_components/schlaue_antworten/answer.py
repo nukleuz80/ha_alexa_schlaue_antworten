@@ -19,6 +19,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CODEWORD_UNVERSTAENDLICH,
     CONF_ANNOUNCE_MODEL,
+    CONF_CURRENT_AGENT,
     CONF_CUSTOM_KNOWLEDGE,
     CONF_ENABLE_HA_CONTEXT,
     CONF_FALLBACK_AGENT,
@@ -28,6 +29,7 @@ from .const import (
     CONF_PROMPT_SHORT,
     CONF_SHORT_ANSWERS,
     DEFAULT_ANNOUNCE_MODEL,
+    DEFAULT_CURRENT_AGENT,
     DEFAULT_CUSTOM_KNOWLEDGE,
     DEFAULT_ENABLE_HA_CONTEXT,
     DEFAULT_FALLBACK_AGENT,
@@ -80,6 +82,20 @@ PRESENCE_WORDS = (
     "zu hause", "zuhause", "daheim", "wer ist", "wer sind", "jemand", "niemand",
     "anwesend", "unterwegs", "allein",
 )
+
+# Words that show a question is about current events; it then goes to the
+# agent with web search first
+CURRENT_WORDS = (
+    "heute", "gestern", "morgen", "aktuell", "gerade", "neueste", "neuesten",
+    "nachrichten", "news", "ergebnis", "gespielt", "tabelle", "spieltag",
+    "bundesliga", "wahl", "geöffnet", "geoeffnet", "öffnungszeit", "offen hat",
+    "preis", "kurs", "dieses jahr", "diese woche", "letzte woche", "zuletzt",
+)
+
+# A question within this time after the last answer on the same Echo gets the
+# last question and answer, so "Und wie alt wurde er?" works
+HISTORY_SECONDS = 180.0
+HISTORY_TEXT_LENGTH = 300
 
 
 def _mentions(question: str, words: tuple[str, ...]) -> bool:
@@ -158,6 +174,8 @@ class AnswerEngine:
         """Initialize the engine."""
         self.hass = hass
         self.entry = entry
+        # Last question and answer per Echo: (question, answer, monotonic time)
+        self._history: dict[str, tuple[str, str, float]] = {}
 
     def build_prompt(
         self,
@@ -192,6 +210,9 @@ class AnswerEngine:
         else:
             prompt = question
 
+        if not is_followup and (history := self._recent_history(device)):
+            prompt = f"{prompt} {history}"
+
         # A follow-up may need what the short answer left out, so it gets all
         context_str = self.ha_context_summary(
             device, None if is_followup else question
@@ -199,6 +220,42 @@ class AnswerEngine:
         if context_str:
             prompt = f"{prompt} {context_str}"
         return prompt
+
+    def _recent_history(self, device: str) -> str:
+        """Return the last question and answer on this Echo, if it was just now."""
+        last = self._history.get(device)
+        if last is None or time.monotonic() - last[2] > HISTORY_SECONDS:
+            return ""
+        question, answer = (
+            text[:HISTORY_TEXT_LENGTH] for text in (last[0], last[1])
+        )
+        return (
+            f"[Vorherige Frage: {question} | Vorherige Antwort: {answer} | "
+            "Nur nutzen, wenn die neue Frage daran anknüpft.]"
+        )
+
+    def remember(self, device: str, question: str, answer: str) -> None:
+        """Keep the last answered question for a following question."""
+        self._history[device] = (question, answer, time.monotonic())
+
+    def agents_for(self, question: str, is_followup: bool) -> tuple[str, str | None]:
+        """Return the primary and fallback agent for a question.
+
+        A question about current events goes to the agent with web search
+        first and the normal primary agent becomes its fallback.
+        """
+        opts = self.entry.options
+        primary = opts.get(CONF_PRIMARY_AGENT, DEFAULT_PRIMARY_AGENT)
+        fallback = opts.get(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT)
+        current = opts.get(CONF_CURRENT_AGENT, DEFAULT_CURRENT_AGENT)
+        if (
+            current
+            and not is_followup
+            and current != primary
+            and _mentions(question, CURRENT_WORDS)
+        ):
+            return current, primary
+        return primary, fallback
 
     async def _async_ask_agent(self, agent_id: str, prompt: str) -> str | None:
         """Ask one conversation agent and return its plain speech."""
@@ -308,8 +365,7 @@ class AnswerEngine:
         if start_time is None:
             start_time = time.monotonic()
         opts = self.entry.options
-        primary_agent = opts.get(CONF_PRIMARY_AGENT, DEFAULT_PRIMARY_AGENT)
-        fallback_agent = opts.get(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT)
+        primary_agent, fallback_agent = self.agents_for(question, is_followup)
 
         prompt = self.build_prompt(question, device, is_followup, previous_answer)
         result = AnswerResult(agent=primary_agent)
@@ -357,6 +413,8 @@ class AnswerEngine:
             return result
 
         result.text = RE_MARKDOWN.sub("", raw_speech).strip()
+        if not is_followup:
+            self.remember(device, question, result.text)
         if opts.get(CONF_ANNOUNCE_MODEL, DEFAULT_ANNOUNCE_MODEL):
             agent_name = self.agent_display_name(result.agent or "")
             result.speech = f"{result.text} Beantwortet von {agent_name}."

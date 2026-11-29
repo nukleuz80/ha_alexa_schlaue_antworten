@@ -53,6 +53,7 @@
           "voice_path": "Sprachweg (wie Alexa die Frage übergibt)",
           "primary_agent": "Primärer KI-Agent",
           "fallback_agent": "Ausweich-Agent (Fallback bei Überlastung)",
+          "current_agent": "Agent für aktuelle Fragen (mit Websuche, optional)",
           "primary_timeout": "Zeitlimit für den primären Agenten (Sekunden)",
           "answer_budget": "Zeitbudget bis zur Antwort (Sekunden)",
           "default_echo": "Standard-Echo (Fallback)",
@@ -78,6 +79,7 @@
         },
         "data_description": {
           "voice_path": "Community: der bisherige Weg über den Actionable-Notifications-Skill. Eigener Skill: dein Alexa-Skill „Schlaufuchs“ ruft Home Assistant direkt auf und spricht die Antwort sofort. Beide: beide Wege sind gleichzeitig aktiv.",
+          "current_agent": "Fragen nach Aktuellem (heute, gestern, Ergebnis, Nachrichten, Öffnungszeiten …) gehen zuerst an diesen Agenten, der primäre Agent springt bei Bedarf ein. Gedacht für einen Google-Agenten mit eingeschalteter Google-Suche. Leer = aus.",
           "primary_timeout": "Antwortet der primäre Agent bis dahin nicht, startet der Ausweich-Agent parallel und die erste gültige Antwort gewinnt. 0 = Ausweich-Agent nur bei einem Fehler.",
           "answer_budget": "Hat bis dahin kein Agent geantwortet, sagt Alexa den Text für zu langsame Antworten und die Antwort kommt per Push aufs Handy nach. 0 = kein Zeitbudget."
         }

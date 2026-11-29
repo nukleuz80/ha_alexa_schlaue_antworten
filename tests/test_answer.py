@@ -1,9 +1,13 @@
 """Tests for the answer core that every voice path shares."""
 from __future__ import annotations
 
+import time
+from typing import Any
+
 from homeassistant.core import HomeAssistant
 
 from custom_components.schlaue_antworten.answer import (
+    HISTORY_SECONDS,
     OVERLOADED_TEXT,
     is_error_reply,
     is_unclear_reply,
@@ -159,3 +163,65 @@ async def test_legacy_short_prompt_gets_new_default(
         DEFAULT_PROMPT_SHORT.replace("{question}", "Wie hoch?")[:40]
     )
     assert "Wie hoch?" in prompt
+
+
+async def test_follow_up_question_gets_last_answer(
+    hass: HomeAssistant, setup_entry: SetupEntry, agents: FakeAgents
+) -> None:
+    """A question right after an answer on the same Echo carries that answer."""
+    entry = await setup_entry({**OPTIONS, "short_answers": False})
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.answers[PRIMARY] = "Goethe war ein Dichter."
+    await engine.async_answer("Wer war Goethe?", ECHO)
+
+    prompt = engine.build_prompt("Und wie alt wurde er?", ECHO)
+    assert "Vorherige Frage: Wer war Goethe?" in prompt
+    assert "Vorherige Antwort: Goethe war ein Dichter." in prompt
+    # Another Echo does not see it
+    other = engine.build_prompt("Und wie alt?", "media_player.x")
+    assert "Vorherige Frage" not in other
+    # A detailed answer has its own previous answer
+    assert "Vorherige Frage" not in engine.build_prompt("x", ECHO, True, "y")
+
+
+async def test_follow_up_history_expires(
+    hass: HomeAssistant, setup_entry: SetupEntry, monkeypatch: Any
+) -> None:
+    """After a few minutes the last answer is no longer added."""
+    entry = await setup_entry({**OPTIONS, "short_answers": False})
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    engine.remember(ECHO, "Wer war Goethe?", "Ein Dichter.")
+    later = time.monotonic() + HISTORY_SECONDS + 1
+    monkeypatch.setattr(
+        "custom_components.schlaue_antworten.answer.time.monotonic", lambda: later
+    )
+    assert "Vorherige Frage" not in engine.build_prompt("Und wie alt?", ECHO)
+
+
+async def test_current_questions_go_to_search_agent(
+    hass: HomeAssistant, setup_entry: SetupEntry, agents: FakeAgents
+) -> None:
+    """Questions about current events go to the search agent first."""
+    search = "conversation.search"
+    entry = await setup_entry({**OPTIONS, "current_agent": search})
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    assert engine.agents_for("Wie hat Bayern gestern gespielt?", False) == (
+        search,
+        PRIMARY,
+    )
+    assert engine.agents_for("Wer war Goethe?", False) == (PRIMARY, FALLBACK)
+    assert engine.agents_for("Was gibt es heute Neues?", True) == (PRIMARY, FALLBACK)
+
+    agents.answers[search] = "Bayern spielte 2:1."
+    result = await engine.async_answer("Wie hat Bayern gestern gespielt?", ECHO)
+    assert result.agent == search
+    assert result.text == "Bayern spielte 2:1."
+
+
+async def test_without_search_agent_nothing_changes(
+    hass: HomeAssistant, setup_entry: SetupEntry
+) -> None:
+    """With no search agent set, current questions use the primary agent."""
+    entry = await setup_entry(OPTIONS)
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    assert engine.agents_for("Was gibt es heute Neues?", False) == (PRIMARY, FALLBACK)

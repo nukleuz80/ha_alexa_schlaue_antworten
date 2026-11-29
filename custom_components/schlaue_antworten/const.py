@@ -6,6 +6,7 @@ DOMAIN = "schlaue_antworten"
 # Configuration options
 CONF_PRIMARY_AGENT = "primary_agent"
 CONF_FALLBACK_AGENT = "fallback_agent"
+CONF_CURRENT_AGENT = "current_agent"
 CONF_DEFAULT_ECHO = "default_echo"
 CONF_DIALOG_PROMPT = "dialog_prompt"
 CONF_ANNOUNCE_MODEL = "announce_model"
@@ -36,6 +37,8 @@ SKILL_OPTION_KEYS = (CONF_INVOCATION_NAME, CONF_SKILL_KEEP_OPEN)
 # Default values
 DEFAULT_PRIMARY_AGENT = "conversation.google_ai_conversation_2"
 DEFAULT_FALLBACK_AGENT = "conversation.google_ai_conversation"
+# Agent with web search for questions about current events; empty = off
+DEFAULT_CURRENT_AGENT = ""
 # Seconds after which the fallback agent races the primary one (0 = only on an error)
 DEFAULT_PRIMARY_TIMEOUT = 2.5
 # Seconds from the question until Alexa must say something (0 = no limit)
