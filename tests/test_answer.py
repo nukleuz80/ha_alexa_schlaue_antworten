@@ -211,7 +211,8 @@ async def test_current_questions_go_to_search_agent(
         PRIMARY,
     )
     assert engine.agents_for("Wer war Goethe?", False) == (PRIMARY, FALLBACK)
-    assert engine.agents_for("Was gibt es heute Neues?", True) == (PRIMARY, FALLBACK)
+    # A detailed answer to a current question searches too (v1.5.19)
+    assert engine.agents_for("Was gibt es heute Neues?", True) == (search, PRIMARY)
 
     agents.answers[search] = "Bayern spielte 2:1."
     result = await engine.async_answer("Wie hat Bayern gestern gespielt?", ECHO)
@@ -239,6 +240,8 @@ async def test_without_search_agent_nothing_changes(
         "Was ist ein Preisnachlass?",
         "Ist 8 eine gerade Zahl?",
         "Wer war Kurt Tucholsky?",
+        "Was hat der Papst auf dem Kopf?",
+        "Wie macht man eine Dose auf?",
     ],
 )
 async def test_current_word_inside_another_word_is_no_current_question(
@@ -267,6 +270,11 @@ async def test_current_word_inside_another_word_is_no_current_question(
         "Wie stehen die Kurse?",
         "Wann sind die nächsten Wahlen?",
         "Was gibt es Neues diese Woche?",
+        "Wann hat der Baumarkt offen?",
+        "Hat die Apotheke am Sonntag offen?",
+        "Haben die Läden in Hamburg auf?",
+        "Wann öffnet das Freibad?",
+        "Wann der Bäcker aufmacht?",
     ],
 )
 async def test_current_words_with_endings_still_count(
@@ -277,3 +285,42 @@ async def test_current_words_with_endings_still_count(
     entry = await setup_entry({**OPTIONS, "current_agent": search})
     engine = hass.data[DOMAIN][entry.entry_id].answers
     assert engine.agents_for(question, False) == (search, PRIMARY)
+
+
+async def test_search_agent_gets_a_head_start(
+    hass: HomeAssistant,
+    setup_entry: SetupEntry,
+    agents: FakeAgents,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The faster agent without search does not join after the normal time limit.
+
+    A web search takes longer than the primary time limit; the primary agent
+    joins only after the longer head start (v1.5.19).
+    """
+    monkeypatch.setattr(
+        "custom_components.schlaue_antworten.answer.CURRENT_HEAD_START", 0.4
+    )
+    search = "conversation.search"
+    entry = await setup_entry(
+        {**OPTIONS, "current_agent": search, "primary_timeout": 0.05}
+    )
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.answers[search] = "Bayern spielte 2:1."
+    agents.answers[PRIMARY] = "Das weiß ich nicht."
+    agents.delays[search] = 0.2
+
+    result = await engine.async_answer("Wie hat Bayern gestern gespielt?", ECHO)
+    assert result.agent == search
+    assert [call["agent_id"] for call in agents.calls] == [search]
+
+    # A detailed answer does not race both agents from the start either
+    agents.calls.clear()
+    result = await engine.async_answer(
+        "Wie hat Bayern gestern gespielt?",
+        ECHO,
+        is_followup=True,
+        previous_answer="Bayern spielte 2:1.",
+    )
+    assert result.agent == search
+    assert [call["agent_id"] for call in agents.calls] == [search]

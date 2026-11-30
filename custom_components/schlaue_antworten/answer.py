@@ -97,6 +97,16 @@ CURRENT_WORDS = (
 CURRENT_TAILS = ("wahl", "kurs", "preis", "nachrichten", "ergebnis")
 # Phrases that contain a current word without being about current events
 NOT_CURRENT = re.compile(r"\b(?:un)?gerade[nr]?\s+zahl", re.IGNORECASE)
+# Opening hours asked in other words: 'Wann hat der Baumarkt offen?',
+# 'Hat die Apotheke auf?', 'Wann öffnet das Freibad?' (v1.5.19)
+OPENING_PATTERN = re.compile(
+    r"\b(?:hat|haben)\b(?:\s+\S+){0,6}?\s+(?:offen\b|auf\s*[?.!]?\s*$)"
+    r"|\b(?:öffnet|oeffnet|aufmacht)\b"
+)
+# The search agent needs this long before the primary agent joins: a web
+# search takes longer than a plain answer, and the faster agent without search
+# should not win a question about current events (v1.5.19)
+CURRENT_HEAD_START = 4.5
 
 # A question within this time after the last answer on the same Echo gets the
 # last question and answer, so "Und wie alt wurde er?" works
@@ -117,7 +127,8 @@ def _is_current_question(question: str) -> bool:
     at the start of a longer word: 'Auswahl' or 'Morgenstern' are no current
     question. A few words also count at the end of a compound ('Dollarkurs').
     """
-    return bool(_CURRENT_PATTERN.search(NOT_CURRENT.sub(" ", question.casefold())))
+    lower = NOT_CURRENT.sub(" ", question.casefold())
+    return bool(_CURRENT_PATTERN.search(lower) or OPENING_PATTERN.search(lower))
 
 
 def _word_choices(words: tuple[str, ...]) -> str:
@@ -270,7 +281,8 @@ class AnswerEngine:
         """Return the primary and fallback agent for a question.
 
         A question about current events goes to the agent with web search
-        first and the normal primary agent becomes its fallback.
+        first and the normal primary agent becomes its fallback. A detailed
+        answer gets the original question, so it searches too (v1.5.19).
         """
         opts = self.entry.options
         primary = opts.get(CONF_PRIMARY_AGENT, DEFAULT_PRIMARY_AGENT)
@@ -278,7 +290,6 @@ class AnswerEngine:
         current = opts.get(CONF_CURRENT_AGENT, DEFAULT_CURRENT_AGENT)
         if (
             current
-            and not is_followup
             and current != primary
             and _is_current_question(question)
         ):
@@ -401,6 +412,10 @@ class AnswerEngine:
         result.before_ai_seconds = prompt_ready - start_time
 
         timeout = float(opts.get(CONF_PRIMARY_TIMEOUT, DEFAULT_PRIMARY_TIMEOUT) or 0)
+        current_agent = opts.get(CONF_CURRENT_AGENT, DEFAULT_CURRENT_AGENT)
+        searching = bool(current_agent) and primary_agent == current_agent
+        if searching:
+            timeout = max(timeout, CURRENT_HEAD_START)
         use_fallback = bool(fallback_agent) and fallback_agent != primary_agent
         raw_speech, winner = await self._async_race(
             prompt,
@@ -408,8 +423,9 @@ class AnswerEngine:
             fallback_agent if use_fallback else None,
             timeout,
             result.agent_seconds,
-            # Detailed answers are long; the faster of both agents wins
-            start_both=is_followup,
+            # Detailed answers are long; the faster of both agents wins, except
+            # when the answer needs the web search
+            start_both=is_followup and not searching,
         )
         is_error = raw_speech is None
         if winner:
