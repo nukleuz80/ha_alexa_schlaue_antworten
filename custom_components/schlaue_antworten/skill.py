@@ -89,6 +89,7 @@ from .skill_model import (
     INTENT_CLAUDE_LIST,
     INTENT_CLAUDE_NEW,
     INTENT_CLAUDE_SWITCH,
+    INTENT_FREE,
     INTENT_PHONE,
     INTENT_ROOM,
     INTENT_START,
@@ -124,6 +125,16 @@ SESSION_RETRIES = "retries"
 SESSION_CLAUDE_WAIT = "claude_wait"
 STOP_INTENTS = ("AMAZON.StopIntent", "AMAZON.CancelIntent")
 YES_NO_WORDS = {"AMAZON.YesIntent": "Ja", "AMAZON.NoIntent": "Nein"}
+# After "Ja oder Nein?" Alexa often sends "Ja" or "Ja, mehr Details" as free
+# text, or as free text without any words; they count as a yes (v1.5.20)
+FREE_TEXT_INTENTS = (INTENT_FREE, "AMAZON.FallbackIntent")
+YES_TEXT_WORDS = {
+    "ja", "jaa", "jo", "jep", "gern", "gerne", "bitte", "okay", "ok", "klar",
+    "genau", "sicher", "natürlich", "mehr", "ausführlich", "ausführlicher",
+    "details", "erzähl", "erzähle",
+}
+NO_TEXT_WORDS = {"nein", "nö", "ne", "nee", "danke"}
+YES_TEXT_MAX_WORDS = 4
 SESSION_DETAIL = "detail"
 # A detailed answer computed ahead of "Ja" is kept this long
 PREFETCH_SECONDS = 120.0
@@ -591,6 +602,9 @@ class SkillConnector:
                 action, intent, text, device_id, retries
             )
 
+        if action == ACTION_INTENT and self._followup_from(session):
+            intent = self._yes_no_from_text(intent, text)
+
         if action == ACTION_INTENT:
             if intent == "AMAZON.YesIntent" and (
                 followup := self._followup_from(session)
@@ -709,6 +723,26 @@ class SkillConnector:
         return self._speech(
             text, end_session=False, reprompt=text, session={SESSION_RETRIES: 1}
         )
+
+    @staticmethod
+    def _yes_no_from_text(intent: str | None, text: str) -> str | None:
+        """Return the yes or no intent for a free text answer to "Ja oder Nein?".
+
+        Alexa sends "Ja, mehr Details" as free text, at times even without the
+        words. Only a short answer counts, so a new question stays a question.
+        """
+        if intent not in FREE_TEXT_INTENTS:
+            return intent
+        words = text.casefold().replace(",", " ").replace(".", " ").split()
+        if not words:
+            return "AMAZON.YesIntent"
+        if len(words) > YES_TEXT_MAX_WORDS:
+            return intent
+        if words[0] in YES_TEXT_WORDS:
+            return "AMAZON.YesIntent"
+        if words[0] in NO_TEXT_WORDS:
+            return "AMAZON.NoIntent"
+        return intent
 
     @staticmethod
     def _followup_from(session: dict[str, Any]) -> tuple[str, str] | None:

@@ -363,6 +363,31 @@ async def test_detail_on_yes(
     assert "Etwa 384.400 Kilometer." in detail_calls[0]["text"]
     assert manager.stats["today_detailed"] == 1
 
+    # "Ja, mehr Details" or free text without words also count as yes (v1.5.20)
+    for text in ("ja mehr details", "gerne", ""):
+        yes = await post(
+            action="intent", intent="FreitextIntent", text=text, session=session
+        )
+        assert yes["speech"] == "Der Mond kreist in etwa 384.400 Kilometern um uns."
+    no = await post(
+        action="intent", intent="FreitextIntent", text="nein danke", session=session
+    )
+    assert no["speech"] == "Alles klar."
+    # A real new question after the offer stays a question
+    agents.answers[PRIMARY] = "Etwa 150 Millionen Kilometer."
+    new = await post(
+        action="intent",
+        intent="FreitextIntent",
+        text="und wie weit ist die sonne",
+        session=session,
+    )
+    assert new["speech"].startswith("Etwa 150 Millionen Kilometer.")
+    agents.answers[PRIMARY] = lambda prompt: (
+        "Der Mond kreist in etwa 384.400 Kilometern um uns."
+        if "Ergänze" in prompt
+        else "Etwa 384.400 Kilometer."
+    )
+
     # A "Ja" from an old session without a computed answer asks the AI itself
     old = {key: value for key, value in session.items() if key != "detail"}
     again = await post(action="intent", intent="AMAZON.YesIntent", session=old)
