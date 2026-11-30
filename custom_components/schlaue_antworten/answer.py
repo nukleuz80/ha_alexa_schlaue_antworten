@@ -214,7 +214,8 @@ class AnswerEngine:
         self.hass = hass
         self.entry = entry
         # Last question and answer per Echo: (question, answer, monotonic time)
-        self._history: dict[str, tuple[str, str, float]] = {}
+        # and whether it went to the search agent (v1.5.21)
+        self._history: dict[str, tuple[str, str, float, bool]] = {}
 
     def build_prompt(
         self,
@@ -273,16 +274,35 @@ class AnswerEngine:
             "Nur nutzen, wenn die neue Frage daran anknüpft.]"
         )
 
-    def remember(self, device: str, question: str, answer: str) -> None:
+    def remember(
+        self, device: str, question: str, answer: str, searched: bool = False
+    ) -> None:
         """Keep the last answered question for a following question."""
-        self._history[device] = (question, answer, time.monotonic())
+        self._history[device] = (question, answer, time.monotonic(), searched)
 
-    def agents_for(self, question: str, is_followup: bool) -> tuple[str, str | None]:
+    def _searched_just_now(self, device: str) -> bool:
+        """Return True if the last question on this Echo went to the search agent.
+
+        "Und wer hat die Tore geschossen?" right after "Wie hat Bayern gespielt?"
+        has no current word, but needs the web search just the same.
+        """
+        last = self._history.get(device)
+        return (
+            last is not None
+            and last[3]
+            and time.monotonic() - last[2] <= HISTORY_SECONDS
+        )
+
+    def agents_for(
+        self, question: str, is_followup: bool, device: str = ""
+    ) -> tuple[str, str | None]:
         """Return the primary and fallback agent for a question.
 
         A question about current events goes to the agent with web search
         first and the normal primary agent becomes its fallback. A detailed
-        answer gets the original question, so it searches too (v1.5.19).
+        answer gets the original question, so it searches too (v1.5.19). A
+        question right after a searched one on the same Echo searches as well
+        (v1.5.21).
         """
         opts = self.entry.options
         primary = opts.get(CONF_PRIMARY_AGENT, DEFAULT_PRIMARY_AGENT)
@@ -291,7 +311,7 @@ class AnswerEngine:
         if (
             current
             and current != primary
-            and _is_current_question(question)
+            and (_is_current_question(question) or self._searched_just_now(device))
         ):
             return current, primary
         return primary, fallback
@@ -404,7 +424,9 @@ class AnswerEngine:
         if start_time is None:
             start_time = time.monotonic()
         opts = self.entry.options
-        primary_agent, fallback_agent = self.agents_for(question, is_followup)
+        primary_agent, fallback_agent = self.agents_for(
+            question, is_followup, device
+        )
 
         prompt = self.build_prompt(question, device, is_followup, previous_answer)
         result = AnswerResult(agent=primary_agent)
@@ -458,7 +480,7 @@ class AnswerEngine:
 
         result.text = RE_MARKDOWN.sub("", raw_speech).strip()
         if not is_followup:
-            self.remember(device, question, result.text)
+            self.remember(device, question, result.text, searching)
         if opts.get(CONF_ANNOUNCE_MODEL, DEFAULT_ANNOUNCE_MODEL):
             agent_name = self.agent_display_name(result.agent or "")
             result.speech = f"{result.text} Beantwortet von {agent_name}."

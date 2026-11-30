@@ -324,3 +324,28 @@ async def test_search_agent_gets_a_head_start(
     )
     assert result.agent == search
     assert [call["agent_id"] for call in agents.calls] == [search]
+
+
+async def test_question_after_a_search_searches_too(
+    hass: HomeAssistant, setup_entry: SetupEntry, agents: FakeAgents
+) -> None:
+    """A follow-up to a searched question also goes to the search agent (v1.5.21).
+
+    "Und wer hat die Tore geschossen?" has no current word of its own.
+    """
+    search = "conversation.search"
+    entry = await setup_entry(
+        {**OPTIONS, "current_agent": search, "short_answers": False}
+    )
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.answers[search] = "Bayern gewann 2:1 gegen den HSV."
+    agents.answers[PRIMARY] = "Goethe war ein Dichter."
+    await engine.async_answer("Wie hat Bayern zuletzt gespielt?", ECHO)
+
+    tore = "Und wer hat die Tore geschossen?"
+    assert engine.agents_for(tore, False, ECHO) == (search, PRIMARY)
+    assert engine.agents_for(tore, True, ECHO) == (search, PRIMARY)
+    # Another Echo, or a question after a plain answer, does not search
+    assert engine.agents_for(tore, False, "media_player.x") == (PRIMARY, FALLBACK)
+    await engine.async_answer("Wer war Goethe?", "media_player.x")
+    assert engine.agents_for(tore, False, "media_player.x") == (PRIMARY, FALLBACK)

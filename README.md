@@ -7,7 +7,7 @@
 <i>Frag deinen Echo alles – Gemini, Claude, OpenAI oder ein lokales LLM antwortet. Und auf Wunsch arbeitet Claude Code für dich.</i></p>
 
 <p align="center">
-  <a href="https://github.com/nukleuz80/ha_alexa_schlaue_antworten/releases"><img src="https://img.shields.io/badge/version-1.5.20-blue.svg" alt="Version"></a>
+  <a href="https://github.com/nukleuz80/ha_alexa_schlaue_antworten/releases"><img src="https://img.shields.io/badge/version-1.5.21-blue.svg" alt="Version"></a>
   <a href="https://github.com/hacs/default"><img src="https://img.shields.io/badge/Marketplace%20(HACS)-Default-41BDF5.svg" alt="Marketplace Default"></a>
   <a href="https://www.home-assistant.io/"><img src="https://img.shields.io/badge/Home%20Assistant-2024.1%2B-blue.svg" alt="Home Assistant"></a>
   <a href="#-mit-ki-entwickelt"><img src="https://img.shields.io/badge/entwickelt%20mit-KI--Unterst%C3%BCtzung-ff69b4?logo=sparkles&logoColor=white" alt="Mit KI-Unterstützung entwickelt"></a>
@@ -282,6 +282,7 @@ action:
 
 | Version | Datum | Highlights |
 | :--- | :--- | :--- |
+| **v1.5.21** | 30.11.2026 | **Folgefragen zu aktuellen Themen suchen mit:** „Und wer hat die Tore geschossen?“ direkt nach „Wie hat Bayern zuletzt gespielt?“ hat kein Zeitwort und ging bisher an den Agenten ohne Websuche („kein Zugriff“). Eine Frage bis 3 Minuten nach einer gesuchten Antwort auf demselben Echo geht jetzt ebenfalls an den Agenten für aktuelle Fragen, auch ihre ausführliche Antwort. |
 | **v1.5.20** | 30.11.2026 | **„Ja“ zur ausführlichen Antwort wird verstanden:** Nach „Ja oder Nein?“ schickt Alexa ein „Ja“ oder „Ja, mehr Details“ oft als Freitext, manchmal sogar ohne Worte. Der eigene Skill sagte dann „Das habe ich leider nicht verstanden“. Kurze Antworten wie „Ja“, „Gerne“, „Ja, mehr Details“ oder ein leerer Freitext zählen jetzt als Ja, „Nein danke“ als Nein; eine echte neue Frage bleibt eine Frage. |
 | **v1.5.19** | 30.11.2026 | **Websuche verlässlicher:** Der Agent für aktuelle Fragen bekommt mindestens 4,5 s Vorsprung, bevor der primäre Agent einspringt – eine Websuche dauert länger, und die schnellere Antwort ohne Suche gewann sonst. „Ja, mehr Details“ zu einer aktuellen Frage sucht ebenfalls im Web, statt beide Agenten gleichzeitig zu starten. Öffnungszeiten werden auch als „Wann hat der Baumarkt offen?“, „Hat die Apotheke auf?“ oder „Wann öffnet das Freibad?“ erkannt. |
 | **v1.5.18** | 30.11.2026 | **Aktuelle Fragen genauer erkannt:** Die Wörter für den Agenten für aktuelle Fragen zählen nur noch als eigenes Wort, mit Endungen wie *Ergebnisse*, *Wahlen* oder *Kurse*. Bisher gingen auch *„Was ist das Auswahlaxiom?“*, *„Was bedeutet Morgenstern?“* oder *„Wer erfand die Periodentabelle?“* an den Websuche-Agenten, weil *wahl*, *morgen* oder *tabelle* darin steckt. Zusammengesetzte Wörter wie *Bundestagswahl*, *Dollarkurs*, *Spritpreis* oder *Tagesnachrichten* zählen weiter, *„gerade Zahl“* nicht mehr; neu erkannt werden *Neuigkeiten* und *Wochenende*. |
