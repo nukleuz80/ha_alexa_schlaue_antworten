@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.schlaue_antworten.answer import (
@@ -225,3 +226,54 @@ async def test_without_search_agent_nothing_changes(
     entry = await setup_entry(OPTIONS)
     engine = hass.data[DOMAIN][entry.entry_id].answers
     assert engine.agents_for("Was gibt es heute Neues?", False) == (PRIMARY, FALLBACK)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Was ist das Auswahlaxiom?",
+        "Wie funktioniert eine Kurskorrektur?",
+        "Wer erfand die Periodentabelle?",
+        "Was bedeutet Morgenstern?",
+        "Wie schwer ist ein Nachrichtensatellit?",
+        "Was ist ein Preisnachlass?",
+        "Ist 8 eine gerade Zahl?",
+        "Wer war Kurt Tucholsky?",
+    ],
+)
+async def test_current_word_inside_another_word_is_no_current_question(
+    hass: HomeAssistant, setup_entry: SetupEntry, question: str
+) -> None:
+    """'Auswahl' or 'Morgenstern' only contain a current word (v1.5.18)."""
+    entry = await setup_entry({**OPTIONS, "current_agent": "conversation.search"})
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    assert engine.agents_for(question, False) == (PRIMARY, FALLBACK)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Wie lauten die Ergebnisse?",
+        "Wer hat die Bundestagswahl gewonnen?",
+        "Wie steht der Dollarkurs?",
+        "Wie ist der Spritpreis?",
+        "Was kam in den Tagesnachrichten?",
+        "Wie sind die Wahlergebnisse?",
+        "Gibt es Neuigkeiten?",
+        "Was ist gerade los in Berlin?",
+        "Was sind die neuesten Nachrichten?",
+        "Wer führt die Tabelle an?",
+        "Wann hat der Baumarkt geöffnet?",
+        "Wie stehen die Kurse?",
+        "Wann sind die nächsten Wahlen?",
+        "Was gibt es Neues diese Woche?",
+    ],
+)
+async def test_current_words_with_endings_still_count(
+    hass: HomeAssistant, setup_entry: SetupEntry, question: str
+) -> None:
+    """Plural and case endings of a current word still count (v1.5.18)."""
+    search = "conversation.search"
+    entry = await setup_entry({**OPTIONS, "current_agent": search})
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    assert engine.agents_for(question, False) == (search, PRIMARY)

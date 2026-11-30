@@ -84,13 +84,19 @@ PRESENCE_WORDS = (
 )
 
 # Words that show a question is about current events; it then goes to the
-# agent with web search first
+# agent with web search first. They count as a word of their own, with an ending
+# like 'Ergebnisse' or 'Wahlen' (v1.5.18)
 CURRENT_WORDS = (
     "heute", "gestern", "morgen", "aktuell", "gerade", "neueste", "neuesten",
-    "nachrichten", "news", "ergebnis", "gespielt", "tabelle", "spieltag",
-    "bundesliga", "wahl", "geöffnet", "geoeffnet", "öffnungszeit", "offen hat",
-    "preis", "kurs", "dieses jahr", "diese woche", "letzte woche", "zuletzt",
+    "news", "gespielt", "spieltag", "tabelle", "neuigkeit", "neuigkeiten",
+    "bundesliga", "geöffnet", "geoeffnet", "öffnungszeit", "offen hat",
+    "dieses jahr", "diese woche", "letzte woche", "zuletzt", "wochenende",
 )
+# Words that also count as the last part of a compound: 'Bundestagswahl',
+# 'Dollarkurs', 'Spritpreis', 'Tagesnachrichten', 'Wahlergebnisse'
+CURRENT_TAILS = ("wahl", "kurs", "preis", "nachrichten", "ergebnis")
+# Phrases that contain a current word without being about current events
+NOT_CURRENT = re.compile(r"\b(?:un)?gerade[nr]?\s+zahl", re.IGNORECASE)
 
 # A question within this time after the last answer on the same Echo gets the
 # last question and answer, so "Und wie alt wurde er?" works
@@ -102,6 +108,28 @@ def _mentions(question: str, words: tuple[str, ...]) -> bool:
     """Return True if the question contains one of the words."""
     lower = question.casefold()
     return any(word in lower for word in words)
+
+
+def _is_current_question(question: str) -> bool:
+    """Return True if the question is about current events (v1.5.18).
+
+    A current word counts on its own with an ending ('Ergebnisse', 'Wahlen'), not
+    at the start of a longer word: 'Auswahl' or 'Morgenstern' are no current
+    question. A few words also count at the end of a compound ('Dollarkurs').
+    """
+    return bool(_CURRENT_PATTERN.search(NOT_CURRENT.sub(" ", question.casefold())))
+
+
+def _word_choices(words: tuple[str, ...]) -> str:
+    """Return the words as alternatives of a regular expression."""
+    return "|".join(re.escape(word) for word in words)
+
+
+_ENDING = r"(?:e|en|er|es|n|s|se|sen|ses)?\b"
+_CURRENT_PATTERN = re.compile(
+    rf"\b(?:{_word_choices(CURRENT_WORDS)}){_ENDING}"
+    rf"|(?:{_word_choices(CURRENT_TAILS)}){_ENDING}"
+)
 
 
 WEATHER_TRANSLATIONS = {
@@ -252,7 +280,7 @@ class AnswerEngine:
             current
             and not is_followup
             and current != primary
-            and _mentions(question, CURRENT_WORDS)
+            and _is_current_question(question)
         ):
             return current, primary
         return primary, fallback
