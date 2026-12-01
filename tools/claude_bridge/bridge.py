@@ -406,13 +406,85 @@ def known(state: dict, name: str) -> bool:
     return name == MAIN_SESSION or name in state["sessions"] or name in fixed_agents()
 
 
-def claude_id(state: dict, name: str) -> str:
-    """Return the Claude session id of a session."""
+LIVE_IDS_SECONDS = 2.0
+_LIVE_IDS: list = [0.0, {}]
+
+
+def _remote_control_name(pid: int) -> str:
+    """Return the name after --remote-control in a process's command line."""
+    try:
+        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return ""
+    for index, arg in enumerate(args[:-1]):
+        if arg == b"--remote-control":
+            return args[index + 1].decode("utf-8", "replace")
+    return ""
+
+
+def live_ids() -> dict[str, str]:
+    """Remote Control name -> session id of the running Claude processes.
+
+    /clear starts a new session id in the same process, so the id files can
+    be stale; the process keeps its Remote Control name.
+    """
+    now = time.monotonic()
+    if now - _LIVE_IDS[0] < LIVE_IDS_SECONDS:
+        return _LIVE_IDS[1]
+    ids: dict[str, str] = {}
+    try:
+        files = sorted(CLAUDE_SESSIONS_DIR.glob("*.json"))
+    except OSError:
+        files = []
+    for file in files:
+        try:
+            info = json.loads(file.read_text(encoding="utf-8"))
+            pid = int(info["pid"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        session_id = str(info.get("sessionId") or "")
+        if not session_id or not _alive(pid, info.get("procStart", "")):
+            continue
+        name = _remote_control_name(pid)
+        if name:
+            ids[name] = session_id
+    _LIVE_IDS[0], _LIVE_IDS[1] = now, ids
+    return ids
+
+
+def _id_file(name: str) -> Path | None:
     if name == MAIN_SESSION:
-        return MAIN_ID_FILE.read_text(encoding="utf-8").strip()
+        return MAIN_ID_FILE
     if name in fixed_agents():
-        return (AGENT_STATE_DIR / f"{name}.id").read_text(encoding="utf-8").strip()
-    return state["sessions"][name]["id"]
+        return AGENT_STATE_DIR / f"{name}.id"
+    return None
+
+
+def claude_id(state: dict, name: str) -> str:
+    """Return the Claude session id of a session.
+
+    A running process wins over the stored id (it changes with /clear); the
+    id file then follows, so a restart resumes the current conversation.
+    """
+    live = live_ids().get(name, "")
+    id_file = _id_file(name)
+    if id_file is None:
+        return live or state["sessions"][name]["id"]
+    if live:
+        try:
+            stored = id_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            stored = ""
+        if stored != live:
+            tmp = id_file.with_name(id_file.name + ".tmp")
+            try:
+                tmp.write_text(live + "\n", encoding="utf-8")
+                tmp.replace(id_file)
+                _LOGGER.info("Session %s: id %s -> %s", name, stored[:8], live[:8])
+            except OSError as err:
+                _LOGGER.warning("Session %s: id file not updated: %s", name, err)
+        return live
+    return id_file.read_text(encoding="utf-8").strip()
 
 
 def write_pending(session_id: str, name: str, prompt: Prompt) -> None:
@@ -551,6 +623,7 @@ def app_sessions(state: dict) -> list[dict]:
         title = (
             _title(session_id, cwd)
             or names.get(session_id, "")
+            or _remote_control_name(pid)
             or Path(cwd).name
             or session_id[:8]
         )
