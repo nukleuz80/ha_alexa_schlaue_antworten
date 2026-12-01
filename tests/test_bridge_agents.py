@@ -29,6 +29,7 @@ def bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.setattr(module, "AGENTS_FILE", agents)
     monkeypatch.setattr(module, "AGENT_STATE_DIR", tmp_path / "agents")
     monkeypatch.setattr(module, "MAIN_ID_FILE", tmp_path / "session_id")
+    monkeypatch.setattr(module, "CLAUDE_SESSIONS_DIR", tmp_path / "sessions")
     return module
 
 
@@ -84,3 +85,30 @@ def test_shipped_agents_have_roles() -> None:
         settings = agent.get("settings")
         if settings:
             assert (TOOL_DIR / settings).is_file()
+
+
+def test_running_agent_wins_after_clear(
+    bridge: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/clear gives a new session id: found by Remote Control name, file follows."""
+    import os
+
+    (tmp_path / "agents").mkdir()
+    id_file = tmp_path / "agents" / "brainstorm.id"
+    id_file.write_text("alt-id\n", encoding="utf-8")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    (sessions / "1.json").write_text(json.dumps(
+        {"pid": os.getpid(), "sessionId": "neu-id"}
+    ), encoding="utf-8")
+    monkeypatch.setattr(bridge, "_remote_control_name", lambda pid: "brainstorm")
+    assert bridge.claude_id({"sessions": {}}, "brainstorm") == "neu-id"
+    assert id_file.read_text(encoding="utf-8").strip() == "neu-id"
+
+
+def test_stored_id_without_running_process(
+    bridge: ModuleType, tmp_path: Path
+) -> None:
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "analyse.id").write_text("gespeichert\n", encoding="utf-8")
+    assert bridge.claude_id({"sessions": {}}, "analyse") == "gespeichert"

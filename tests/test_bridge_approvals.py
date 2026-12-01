@@ -30,6 +30,7 @@ def bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     (tmp_path / "session_id").write_text(SID, encoding="utf-8")
     monkeypatch.setattr(module, "MAIN_ID_FILE", tmp_path / "session_id")
     monkeypatch.setattr(module, "AGENTS_FILE", tmp_path / "none.json")
+    monkeypatch.setattr(module, "CLAUDE_SESSIONS_DIR", tmp_path / "sessions")
     module._APPROVALS.clear()
     return module
 
