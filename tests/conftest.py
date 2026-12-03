@@ -57,6 +57,8 @@ class FakeAgents:
         self.delays: dict[str, float] = {}
         self.calls: list[dict[str, Any]] = []
         self.cancelled: list[str] = []
+        # Agents whose reply comes as response_type "error", with its code (v1.5.23)
+        self.errors: dict[str, str] = {}
 
     async def handle(self, call: ServiceCall) -> dict[str, Any]:
         self.calls.append(dict(call.data))
@@ -71,7 +73,11 @@ class FakeAgents:
             answer = answer(call.data["text"])
         if isinstance(answer, Exception):
             raise answer
-        return {"response": {"speech": {"plain": {"speech": answer}}}}
+        response: dict[str, Any] = {"speech": {"plain": {"speech": answer}}}
+        if agent_id in self.errors:
+            response["response_type"] = "error"
+            response["data"] = {"code": self.errors[agent_id]}
+        return {"response": response}
 
 
 @pytest.fixture

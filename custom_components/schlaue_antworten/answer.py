@@ -54,7 +54,13 @@ ERROR_PATTERNS = (
     "error talking",
     "api error",
     "rate limit",
+    # Google Generative AI out of quota: an English error with JSON (v1.5.23)
+    "resource_exhausted",
+    "sorry, i had a problem getting a response from",
 )
+
+# Error codes of a conversation agent that could not answer at all (v1.5.23)
+AGENT_FAILURES = (None, "unknown", "failed_to_handle")
 
 UNCLEAR_MARKERS = (
     "[unverständlich]",
@@ -326,12 +332,17 @@ class AnswerEngine:
             return_response=True,
         )
         if res and isinstance(res, dict):
-            return (
-                res.get("response", {})
-                .get("speech", {})
-                .get("plain", {})
-                .get("speech")
-            )
+            response = res.get("response") or {}
+            speech = ((response.get("speech") or {}).get("plain") or {}).get("speech")
+            # An agent that failed says so in plain text, which is never an answer;
+            # Assist's own codes ('no_intent_match' …) stay answers (v1.5.23)
+            code = (response.get("data") or {}).get("code")
+            if response.get("response_type") == "error" and code in AGENT_FAILURES:
+                _LOGGER.warning(
+                    "Agent %s answered with an error: %s", agent_id, str(speech)[:200]
+                )
+                return None
+            return speech
         return None
 
     async def _async_timed_ask(
@@ -449,6 +460,20 @@ class AnswerEngine:
             # when the answer needs the web search
             start_both=is_followup and not searching,
         )
+        configured_fallback = opts.get(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT)
+        if (
+            raw_speech is None
+            and searching
+            and configured_fallback
+            and configured_fallback not in (primary_agent, fallback_agent)
+        ):
+            # Search and primary agent both failed, e.g. one Google quota for
+            # both: the configured fallback agent gets the question (v1.5.23)
+            started = time.monotonic()
+            raw_speech = await self._async_timed_ask(
+                configured_fallback, prompt, started, result.agent_seconds
+            )
+            winner = configured_fallback if raw_speech else None
         is_error = raw_speech is None
         if winner:
             result.agent = winner
@@ -480,7 +505,10 @@ class AnswerEngine:
 
         result.text = RE_MARKDOWN.sub("", raw_speech).strip()
         if not is_followup:
-            self.remember(device, question, result.text, searching)
+            # Only an answer of the search agent makes follow-ups search (v1.5.23)
+            self.remember(
+                device, question, result.text, searching and winner == current_agent
+            )
         if opts.get(CONF_ANNOUNCE_MODEL, DEFAULT_ANNOUNCE_MODEL):
             agent_name = self.agent_display_name(result.agent or "")
             result.speech = f"{result.text} Beantwortet von {agent_name}."

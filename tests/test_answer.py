@@ -29,6 +29,16 @@ def test_error_and_unclear_detection() -> None:
     assert is_error_reply("")
     assert is_error_reply("Error talking to API")
     assert not is_error_reply("Der Mond ist weit weg.")
+    # A real answer may quote such words
+    assert not is_error_reply(
+        "'You exceeded your current quota' heißt: Du hast dein Kontingent überschritten."
+    )
+    # Google Generative AI out of quota (seen 03.12.2026, v1.5.23)
+    assert is_error_reply(
+        "Sorry, I had a problem getting a response from Google Generative AI.: "
+        '{"error": {"code": 429, "message": "You exceeded your current quota", '
+        '"status": "RESOURCE_EXHAUSTED"}}'
+    )
     assert is_unclear_reply("[UNVERSTÄNDLICH]")
     assert is_unclear_reply("Unverständlich, bitte wiederholen.")
     assert not is_unclear_reply("Goethe war ein Dichter.")
@@ -349,3 +359,56 @@ async def test_question_after_a_search_searches_too(
     assert engine.agents_for(tore, False, "media_player.x") == (PRIMARY, FALLBACK)
     await engine.async_answer("Wer war Goethe?", "media_player.x")
     assert engine.agents_for(tore, False, "media_player.x") == (PRIMARY, FALLBACK)
+
+
+async def test_an_agent_error_reply_falls_back(
+    hass: HomeAssistant, setup_entry: SetupEntry, agents: FakeAgents
+) -> None:
+    """A reply marked as error is never spoken, the next agent answers (v1.5.23)."""
+    search = "conversation.search"
+    entry = await setup_entry({**OPTIONS, "current_agent": search})
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.answers[search] = "Leider ist etwas schiefgelaufen."
+    agents.errors[search] = "unknown"
+    agents.answers[PRIMARY] = "Bayern spielte 2:1."
+
+    result = await engine.async_answer("Wie hat Bayern gestern gespielt?", ECHO)
+    assert result.agent == PRIMARY
+    assert result.text == "Bayern spielte 2:1."
+    # The answer came without a search: a follow-up does not search again
+    assert engine.agents_for("Und wer hat die Tore geschossen?", False, ECHO) == (
+        PRIMARY,
+        FALLBACK,
+    )
+
+
+async def test_when_search_and_primary_fail_the_fallback_answers(
+    hass: HomeAssistant, setup_entry: SetupEntry, agents: FakeAgents
+) -> None:
+    """One Google quota for search and primary agent: the fallback steps in."""
+    search = "conversation.search"
+    entry = await setup_entry({**OPTIONS, "current_agent": search})
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.errors[search] = "unknown"
+    agents.errors[PRIMARY] = "unknown"
+    agents.answers[search] = agents.answers[PRIMARY] = "Sorry, I had a problem."
+    agents.answers[FALLBACK] = "Bayern spielte 2:1."
+
+    result = await engine.async_answer("Wie hat Bayern gestern gespielt?", ECHO)
+    assert result.agent == FALLBACK
+    assert result.text == "Bayern spielte 2:1."
+    assert not result.error
+
+
+async def test_assist_codes_stay_answers(
+    hass: HomeAssistant, setup_entry: SetupEntry, agents: FakeAgents
+) -> None:
+    """Only an agent that failed is skipped, not Assist saying it found nothing."""
+    entry = await setup_entry(OPTIONS)
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.errors[PRIMARY] = "no_valid_targets"
+    agents.answers[PRIMARY] = "Im Wohnzimmer gibt es kein Licht."
+
+    result = await engine.async_answer("Ist im Wohnzimmer Licht an?", ECHO)
+    assert result.agent == PRIMARY
+    assert result.text == "Im Wohnzimmer gibt es kein Licht."
