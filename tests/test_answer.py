@@ -1,6 +1,7 @@
 """Tests for the answer core that every voice path shares."""
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -398,6 +399,117 @@ async def test_when_search_and_primary_fail_the_fallback_answers(
     assert result.agent == FALLBACK
     assert result.text == "Bayern spielte 2:1."
     assert not result.error
+
+
+async def test_slow_primary_after_failed_search_does_not_hold_the_answer(
+    hass: HomeAssistant,
+    setup_entry: SetupEntry,
+    agents: FakeAgents,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The search fails at once, the primary agent hangs: the fallback joins.
+
+    03.12.: the search agent was out of quota, the free router alone took
+    49 s for an opening-hours question. The configured fallback joins after
+    the primary time limit like in a normal race (v1.5.24).
+    """
+    search = "conversation.search"
+    entry = await setup_entry(
+        {**OPTIONS, "current_agent": search, "primary_timeout": 0.1}
+    )
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.errors[search] = "unknown"
+    agents.answers[search] = "Sorry, I had a problem."
+    agents.answers[PRIMARY] = "Die Sparkasse öffnet um neun."
+    agents.delays[PRIMARY] = 5
+    agents.answers[FALLBACK] = "Die Sparkasse öffnet um 9 Uhr."
+
+    started = asyncio.get_running_loop().time()
+    result = await engine.async_answer("Wann öffnet die Sparkasse?", ECHO)
+    assert asyncio.get_running_loop().time() - started < 1
+    assert result.agent == FALLBACK
+    assert result.text == "Die Sparkasse öffnet um 9 Uhr."
+    # The slow primary agent was stopped once the fallback answered
+    assert PRIMARY in agents.cancelled
+    # Every handover shows in the log
+    assert f"Starting fallback agent {PRIMARY} ({search} gave no valid" in caplog.text
+    assert f"Starting fallback agent {FALLBACK}" in caplog.text
+
+
+async def test_primary_still_wins_when_it_answers_in_time_after_search_failed(
+    hass: HomeAssistant, setup_entry: SetupEntry, agents: FakeAgents
+) -> None:
+    """A primary agent that answers within the time limit needs no fallback."""
+    search = "conversation.search"
+    entry = await setup_entry(
+        {**OPTIONS, "current_agent": search, "primary_timeout": 0.5}
+    )
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.errors[search] = "unknown"
+    agents.answers[search] = "Sorry, I had a problem."
+    agents.answers[PRIMARY] = "Die Sparkasse öffnet um neun."
+    agents.answers[FALLBACK] = "Die Sparkasse öffnet um 9 Uhr."
+
+    result = await engine.async_answer("Wann öffnet die Sparkasse?", ECHO)
+    assert result.agent == PRIMARY
+    assert [call["agent_id"] for call in agents.calls] == [search, PRIMARY]
+
+
+async def test_failed_primary_hands_over_while_the_search_still_hangs(
+    hass: HomeAssistant,
+    setup_entry: SetupEntry,
+    agents: FakeAgents,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing agent brings in the next one at once, not after a time limit."""
+    monkeypatch.setattr(
+        "custom_components.schlaue_antworten.answer.CURRENT_HEAD_START", 0.1
+    )
+    search = "conversation.search"
+    entry = await setup_entry(
+        {**OPTIONS, "current_agent": search, "primary_timeout": 0.5}
+    )
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.answers[search] = "Bayern spielte 2:1."
+    agents.delays[search] = 10
+    agents.errors[PRIMARY] = "unknown"
+    agents.answers[PRIMARY] = "Sorry, I had a problem."
+    agents.answers[FALLBACK] = "Bayern spielte 2:1."
+
+    started = asyncio.get_running_loop().time()
+    result = await engine.async_answer("Wie hat Bayern gestern gespielt?", ECHO)
+    # The primary agent joins after 0.5 s and fails; the fallback does not
+    # wait another 0.5 s
+    assert asyncio.get_running_loop().time() - started < 0.85
+    assert result.agent == FALLBACK
+    assert search in agents.cancelled
+
+
+async def test_hanging_primary_is_replaced_even_with_time_limit_zero(
+    hass: HomeAssistant,
+    setup_entry: SetupEntry,
+    agents: FakeAgents,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """"0 = fallback only on a failure" does not let a primary agent hang."""
+    monkeypatch.setattr(
+        "custom_components.schlaue_antworten.answer.CURRENT_HEAD_START", 0.2
+    )
+    search = "conversation.search"
+    entry = await setup_entry(
+        {**OPTIONS, "current_agent": search, "primary_timeout": 0}
+    )
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.errors[search] = "unknown"
+    agents.answers[search] = "Sorry, I had a problem."
+    agents.answers[PRIMARY] = "Die Sparkasse öffnet um neun."
+    agents.delays[PRIMARY] = 10
+    agents.answers[FALLBACK] = "Die Sparkasse öffnet um 9 Uhr."
+
+    started = asyncio.get_running_loop().time()
+    result = await engine.async_answer("Wann öffnet die Sparkasse?", ECHO)
+    assert asyncio.get_running_loop().time() - started < 1.5
+    assert result.agent == FALLBACK
 
 
 async def test_assist_codes_stay_answers(

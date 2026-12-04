@@ -360,61 +360,70 @@ class AnswerEngine:
     async def _async_race(
         self,
         prompt: str,
-        primary: str,
-        fallback: str | None,
-        timeout: float,
+        agents: list[str],
+        timeouts: list[float],
         seconds: dict[str, float],
         *,
         start_both: bool = False,
     ) -> tuple[str | None, str | None]:
         """Return the first valid reply and its agent.
 
-        The primary agent starts alone. The fallback joins as soon as the primary
-        agent fails, or after `timeout` seconds without an answer (0 = only on a
-        failure), or at once with `start_both`. The slower agent is cancelled
-        once one has answered.
+        The first agent starts alone. The next agent of the chain joins as soon
+        as a running agent fails, or `timeouts[i]` seconds after agent i joined
+        without an answer (0 = only on a failure), or the second at once with
+        `start_both`. The slower agents are cancelled once one has
+        answered. Each joining agent brings its own time limit, so a slow agent
+        never holds the answer while another one waits (v1.5.24).
         """
-        starts: dict[str, float] = {primary: time.monotonic()}
-        tasks: dict[asyncio.Task[str | None], str] = {
-            asyncio.create_task(
-                self._async_timed_ask(primary, prompt, starts[primary], seconds)
-            ): primary
-        }
-        fallback_started = False
+        starts: dict[str, float] = {}
+        tasks: dict[asyncio.Task[str | None], str] = {}
+        waiting = list(agents)
+        deadline: float | None = None
 
-        def _start_fallback(reason: str) -> None:
-            nonlocal fallback_started
-            if fallback is None or fallback_started:
+        def _start_next(reason: str) -> None:
+            nonlocal deadline
+            if not waiting:
                 return
-            fallback_started = True
-            _LOGGER.info("Starting fallback agent %s (%s)", fallback, reason)
-            starts[fallback] = time.monotonic()
+            agent = waiting.pop(0)
+            if starts:
+                _LOGGER.info("Starting fallback agent %s (%s)", agent, reason)
+            now = time.monotonic()
+            starts[agent] = now
             task = asyncio.create_task(
-                self._async_timed_ask(fallback, prompt, starts[fallback], seconds)
+                self._async_timed_ask(agent, prompt, now, seconds)
             )
-            tasks[task] = fallback
+            tasks[task] = agent
+            # The time limit counts from the moment this agent joined
+            index = len(starts) - 1
+            limit = timeouts[index] if index < len(timeouts) else 0
+            deadline = now + limit if limit > 0 and waiting else None
 
+        _start_next("first agent")
         if start_both:
-            _start_fallback("detailed answer, both agents race")
+            _start_next("detailed answer, both agents race")
 
         try:
             while tasks:
-                wait_for = timeout if timeout > 0 and not fallback_started else None
+                wait_for = (
+                    None if deadline is None else max(0.0, deadline - time.monotonic())
+                )
                 done, _pending = await asyncio.wait(
                     tasks, timeout=wait_for, return_when=asyncio.FIRST_COMPLETED
                 )
                 if not done:
-                    _start_fallback(f"no answer after {timeout:.1f}s")
+                    _start_next("no answer within the time limit")
                     continue
                 for task in done:
                     agent = tasks.pop(task)
                     speech = task.result()
                     if speech:
                         return speech, agent
-                    _start_fallback(f"{agent} gave no valid answer")
+                    # A failed agent hands over at once, even while another
+                    # one still runs
+                    _start_next(f"{agent} gave no valid answer")
             return None, None
         finally:
-            # The slower agent is stopped; its time so far still shows in the log
+            # The slower agents are stopped; their time so far still shows in the log
             for task, agent in tasks.items():
                 task.cancel()
                 seconds[agent] = time.monotonic() - starts[agent]
@@ -447,33 +456,28 @@ class AnswerEngine:
         timeout = float(opts.get(CONF_PRIMARY_TIMEOUT, DEFAULT_PRIMARY_TIMEOUT) or 0)
         current_agent = opts.get(CONF_CURRENT_AGENT, DEFAULT_CURRENT_AGENT)
         searching = bool(current_agent) and primary_agent == current_agent
-        if searching:
-            timeout = max(timeout, CURRENT_HEAD_START)
-        use_fallback = bool(fallback_agent) and fallback_agent != primary_agent
+        chain = [primary_agent]
+        timeouts = [max(timeout, CURRENT_HEAD_START) if searching else timeout]
+        if fallback_agent and fallback_agent != primary_agent:
+            chain.append(fallback_agent)
+        configured_fallback = opts.get(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT)
+        if searching and configured_fallback and configured_fallback not in chain:
+            # After the search agent, the primary agent gets the normal time
+            # limit, then the configured fallback joins: one Google quota for
+            # search and primary, or a primary agent that hangs (v1.5.23/1.5.24)
+            chain.append(configured_fallback)
+            # Even with "0 = fallback only on a failure" a hanging primary
+            # agent may not hold the answer for long
+            timeouts.append(timeout if timeout > 0 else CURRENT_HEAD_START)
         raw_speech, winner = await self._async_race(
             prompt,
-            primary_agent,
-            fallback_agent if use_fallback else None,
-            timeout,
+            chain,
+            timeouts,
             result.agent_seconds,
             # Detailed answers are long; the faster of both agents wins, except
             # when the answer needs the web search
             start_both=is_followup and not searching,
         )
-        configured_fallback = opts.get(CONF_FALLBACK_AGENT, DEFAULT_FALLBACK_AGENT)
-        if (
-            raw_speech is None
-            and searching
-            and configured_fallback
-            and configured_fallback not in (primary_agent, fallback_agent)
-        ):
-            # Search and primary agent both failed, e.g. one Google quota for
-            # both: the configured fallback agent gets the question (v1.5.23)
-            started = time.monotonic()
-            raw_speech = await self._async_timed_ask(
-                configured_fallback, prompt, started, result.agent_seconds
-            )
-            winner = configured_fallback if raw_speech else None
         is_error = raw_speech is None
         if winner:
             result.agent = winner
