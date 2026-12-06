@@ -455,7 +455,13 @@ class AnswerEngine:
 
         timeout = float(opts.get(CONF_PRIMARY_TIMEOUT, DEFAULT_PRIMARY_TIMEOUT) or 0)
         current_agent = opts.get(CONF_CURRENT_AGENT, DEFAULT_CURRENT_AGENT)
-        searching = bool(current_agent) and primary_agent == current_agent
+        # agents_for only routes to a search agent that differs from the
+        # primary one; the same agent for both is no search (v1.5.25)
+        searching = (
+            bool(current_agent)
+            and current_agent != opts.get(CONF_PRIMARY_AGENT, DEFAULT_PRIMARY_AGENT)
+            and primary_agent == current_agent
+        )
         chain = [primary_agent]
         timeouts = [max(timeout, CURRENT_HEAD_START) if searching else timeout]
         if fallback_agent and fallback_agent != primary_agent:

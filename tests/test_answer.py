@@ -512,6 +512,29 @@ async def test_hanging_primary_is_replaced_even_with_time_limit_zero(
     assert result.agent == FALLBACK
 
 
+async def test_search_agent_equal_to_primary_is_no_search(
+    hass: HomeAssistant, setup_entry: SetupEntry, agents: FakeAgents
+) -> None:
+    """The same agent for search and primary makes no question a search (v1.5.25).
+
+    Before, every question waited 4.5 s for the fallback instead of the time
+    limit, and every answer was remembered as searched.
+    """
+    entry = await setup_entry(
+        {**OPTIONS, "current_agent": PRIMARY, "primary_timeout": 0.1}
+    )
+    engine = hass.data[DOMAIN][entry.entry_id].answers
+    agents.answers[PRIMARY] = "Goethe war ein Dichter."
+    agents.delays[PRIMARY] = 5
+    agents.answers[FALLBACK] = "Goethe war ein deutscher Dichter."
+
+    started = asyncio.get_running_loop().time()
+    result = await engine.async_answer("Wer war Goethe?", ECHO)
+    assert asyncio.get_running_loop().time() - started < 1
+    assert result.agent == FALLBACK
+    assert not engine._searched_just_now(ECHO)
+
+
 async def test_assist_codes_stay_answers(
     hass: HomeAssistant, setup_entry: SetupEntry, agents: FakeAgents
 ) -> None:
