@@ -10,6 +10,7 @@ The hook never blocks Claude: every problem ends in exit code 0.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,9 @@ PENDING_DIR = STATE_DIR / "pending"
 PENDING_SECONDS = 30 * 60
 PREFIX = "[Alexa"
 CHAT_PREFIX = "[HA-Chat]"
+INTERRUPTED = "[Request interrupted by user"
+# Seconds a transcript time may lie before the noted pending time
+CLOCK_SLACK = 5
 # Long typed prompts are stored as a paste: <pasted_content id="..."> ... text
 RE_PASTE_START = re.compile(r"^\s*<pasted_content[^>]*>\s*")
 
@@ -42,8 +46,25 @@ def _text_of(content: object) -> str:
     return ""
 
 
-def last_turn(transcript: Path) -> tuple[str, str, list[str]]:
-    """Return the last typed prompt, Claude's last text and all its texts."""
+def _time_of(value: object) -> float | None:
+    """Return the epoch time of a transcript timestamp, None without one."""
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def outside_turn(
+    transcript: Path, prefix: str, since: float
+) -> tuple[str, str, list[str]]:
+    """Return the prompt from outside and what Claude wrote after it.
+
+    Looks for the last prompt with this prefix that is not older than "since"
+    (the time the bridge noted it). Typed while Claude works, it is stored as a
+    "queued_command" attachment instead of a user entry. Other entries after it
+    (messages of other sessions, task notifications) do not end the turn; an
+    interruption by the user does.
+    """
     prompt, answer = "", ""
     parts: list[str] = []
     with transcript.open(encoding="utf-8") as lines:
@@ -54,60 +75,47 @@ def last_turn(transcript: Path) -> tuple[str, str, list[str]]:
                 continue
             if entry.get("isSidechain"):
                 continue
-            message = entry.get("message") or {}
-            content = message.get("content")
-            if entry.get("type") == "user":
-                text = _text_of(content)
-                # Tool results come as user entries too; they carry no text block
-                if text.strip():
-                    prompt, answer, parts = text.strip(), "", []
-            elif entry.get("type") == "assistant":
-                text = _text_of(content)
-                if text.strip():
-                    answer = text.strip()
-                    parts.append(answer)
+            kind = entry.get("type")
+            content = (entry.get("message") or {}).get("content")
+            if kind == "assistant":
+                text = _text_of(content).strip()
+                if prompt and text:
+                    answer = text
+                    parts.append(text)
+                continue
+            if kind == "attachment":
+                attachment = entry.get("attachment") or {}
+                if attachment.get("type") != "queued_command":
+                    continue
+                content = attachment.get("prompt")
+            elif kind != "user":
+                continue
+            # Tool results come as user entries too; they carry no text block
+            text = RE_PASTE_START.sub("", _text_of(content).strip())
+            if text.startswith(INTERRUPTED):
+                prompt, answer, parts = "", "", []
+            elif text.startswith(prefix):
+                stamp = _time_of(entry.get("timestamp"))
+                if stamp is None or stamp >= since - CLOCK_SLACK:
+                    prompt, answer, parts = text, "", []
     return prompt, answer, parts
 
 
-def main() -> None:
-    try:
-        hook = json.load(sys.stdin)
-    except ValueError:
-        return
-    # Each session has its own pending file, named after its Claude session id
-    session_id = str(hook.get("session_id") or "")
-    if not session_id or "/" in session_id:
-        return
-    if not any(
-        (PENDING_DIR / name).exists()
-        for name in (f"{session_id}.json", f"{session_id}.chat.json")
-    ):
-        return  # nothing from outside waits for an answer
-    prompt, answer = "", ""
-    parts: list[str] = []
-    transcript = hook.get("transcript_path")
-    if transcript and Path(transcript).exists():
-        prompt, answer, parts = last_turn(Path(transcript))
-    prompt = RE_PASTE_START.sub("", prompt)
-    if prompt.startswith(CHAT_PREFIX):
-        pending_file = PENDING_DIR / f"{session_id}.chat.json"
-    elif prompt.startswith(PREFIX):
-        pending_file = PENDING_DIR / f"{session_id}.json"
-    else:
-        # This turn was typed in the app; a prompt from outside may be queued
-        return
-    if not pending_file.exists():
-        return
+def post_answer(pending_file: Path, prefix: str, transcript: Path, last: str) -> None:
+    """Post the answer a pending file waits for, if its turn has one."""
     try:
         pending = json.loads(pending_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pending_file.unlink(missing_ok=True)
         return
-    if time.time() - float(pending.get("time", 0)) > PENDING_SECONDS:
+    since = float(pending.get("time", 0))
+    if time.time() - since > PENDING_SECONDS:
         pending_file.unlink(missing_ok=True)
         return
-    last = str(hook.get("last_assistant_message") or "").strip()
-    if prompt.startswith(CHAT_PREFIX) and parts:
+    prompt, answer, parts = outside_turn(transcript, prefix, since)
+    if not prompt:
+        return  # another turn; the prompt from outside may still be queued
+    if prefix == CHAT_PREFIX and parts:
         # The HA chat shows the whole turn, including the texts Claude wrote
         # between tool calls; Alexa only reads out the final answer
         if last and last not in parts:
@@ -134,6 +142,27 @@ def main() -> None:
             pass
     except OSError as err:
         print(f"Antwort an Home Assistant fehlgeschlagen: {err}", file=sys.stderr)
+
+
+def main() -> None:
+    try:
+        hook = json.load(sys.stdin)
+    except ValueError:
+        return
+    # Each session has its own pending file, named after its Claude session id
+    session_id = str(hook.get("session_id") or "")
+    if not session_id or "/" in session_id:
+        return
+    transcript = hook.get("transcript_path")
+    if not transcript or not Path(transcript).exists():
+        return
+    last = str(hook.get("last_assistant_message") or "").strip()
+    for name, prefix in (
+        (f"{session_id}.chat.json", CHAT_PREFIX),
+        (f"{session_id}.json", PREFIX),
+    ):
+        if (PENDING_DIR / name).exists():
+            post_answer(PENDING_DIR / name, prefix, Path(transcript), last)
 
 
 if __name__ == "__main__":
