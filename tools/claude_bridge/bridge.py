@@ -90,6 +90,8 @@ START_GRACE = 90
 SOURCE_CHAT = "ha_chat"
 CHAT_PREFIX = "[HA-Chat]"
 RE_EXTRA_VALUE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+# A Claude slash command such as /clear or /compact (sent with "command": true)
+RE_COMMAND = re.compile(r"^/[a-z][a-z0-9:_-]{0,39}(\s.*)?$")
 ENTER_ATTEMPTS = 4
 READY_SECONDS = 60
 RE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
@@ -229,6 +231,8 @@ class Prompt:
     reply_url: str
     chat: bool = False
     extra: dict[str, str] = field(default_factory=dict)
+    # A slash command: typed once, no answer expected (no Stop hook after it)
+    command: bool = False
 
 
 def clean_text(text: str, limit: int = MAX_TEXT) -> str:
@@ -340,6 +344,25 @@ def close_dialogs(name: str) -> None:
         _LOGGER.info("Closing a dialog in session %s", name)
         tmux(socket, "send-keys", "-t", target, "Escape")
         time.sleep(1.0)
+
+
+def type_command(name: str, text: str) -> None:
+    """Type a slash command once and press Enter.
+
+    Unlike a prompt it is never typed again: after /clear the screen is empty,
+    so prompt_state() would call it "lost", and /compact would run repeatedly.
+    A second Enter only follows while the command still sits in the input line
+    (the first one can go to the autocomplete menu).
+    """
+    socket, target = socket_of(name), f"={name}:"
+    close_dialogs(name)
+    tmux(socket, "send-keys", "-t", target, "-l", text, check=True)
+    time.sleep(1.0)  # let the autocomplete menu show up first
+    tmux(socket, "send-keys", "-t", target, "Enter", check=True)
+    time.sleep(1.5)
+    lines = _input_lines(name)
+    if lines and text[:30] in lines[-1]:
+        tmux(socket, "send-keys", "-t", target, "Enter", check=True)
 
 
 def type_prompt(name: str, text: str) -> None:
@@ -523,6 +546,14 @@ def _deliver_logged(name: str, session_id: str, prompt: Prompt) -> None:
 
 def deliver(name: str, session_id: str, prompt: Prompt) -> bool:
     """Note the reply address and type the prompt; False if tmux failed."""
+    if prompt.command:
+        # No Stop hook follows /clear or /compact, and /clear changes the id
+        try:
+            type_command(name, prompt.text)
+        except subprocess.CalledProcessError as err:
+            _LOGGER.error("tmux failed for %s: %s", name, err)
+            return False
+        return True
     write_pending(session_id, name, prompt)
     try:
         type_prompt(name, prompt.text)
@@ -813,6 +844,9 @@ class Handler(BaseHTTPRequestHandler):
             or parsed.hostname not in ALLOWED_HOSTS
         ):
             return None
+        if payload.get("command") is True and RE_COMMAND.match(text):
+            # Typed as it is: a prefix would turn the command into a prompt
+            return Prompt(text, reply_url, chat, command=True)
         extra: dict[str, str] = {}
         if chat:
             if not text.startswith(CHAT_PREFIX):

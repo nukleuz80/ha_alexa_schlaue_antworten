@@ -112,3 +112,53 @@ def test_stored_id_without_running_process(
     (tmp_path / "agents").mkdir()
     (tmp_path / "agents" / "analyse.id").write_text("gespeichert\n", encoding="utf-8")
     assert bridge.claude_id({"sessions": {}}, "analyse") == "gespeichert"
+
+
+def test_slash_command_is_typed_once_without_pending(
+    bridge: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """command: true types /compact once, unprefixed, and waits for no answer."""
+    monkeypatch.setattr(bridge, "PENDING_DIR", tmp_path / "pending")
+    monkeypatch.setattr(bridge.time, "sleep", lambda _s: None)
+    keys: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        bridge, "tmux", lambda *args, **_kw: keys.append(args) or None
+    )
+    monkeypatch.setattr(bridge, "_pane", lambda _name: "")
+    # After /clear the screen is empty: no input line holds the command
+    monkeypatch.setattr(bridge, "_input_lines", lambda _name: [])
+    payload = {
+        "text": "/compact", "reply_url": "http://127.0.0.1:8123/x",
+        "source": bridge.SOURCE_CHAT, "command": True,
+    }
+    prompt = bridge.Handler._prompt_of(payload)
+    assert prompt is not None and prompt.command and prompt.text == "/compact"
+    assert bridge.deliver("brainstorm", "id", prompt)
+    typed = [k for k in keys if "-l" in k]
+    assert len(typed) == 1 and typed[0][-1] == "/compact"
+    assert sum(k[-1] == "Enter" for k in keys) == 1
+    assert not (tmp_path / "pending").exists()
+
+
+def test_second_enter_only_while_command_waits(
+    bridge: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bridge.time, "sleep", lambda _s: None)
+    keys: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        bridge, "tmux", lambda *args, **_kw: keys.append(args) or None
+    )
+    monkeypatch.setattr(bridge, "_pane", lambda _name: "")
+    monkeypatch.setattr(bridge, "_input_lines", lambda _name: ["❯ /compact"])
+    bridge.type_command("brainstorm", "/compact")
+    assert sum(k[-1] == "Enter" for k in keys) == 2
+
+
+def test_command_flag_needs_a_slash_command(bridge: ModuleType) -> None:
+    """Without a real slash command the flag is ignored (normal chat prompt)."""
+    base = {"reply_url": "http://127.0.0.1:8123/x", "source": bridge.SOURCE_CHAT}
+    prompt = bridge.Handler._prompt_of({**base, "text": "hallo du", "command": True})
+    assert prompt is not None and not prompt.command
+    assert prompt.text.startswith(bridge.CHAT_PREFIX)
+    prompt = bridge.Handler._prompt_of({**base, "text": "/compact", "command": "1"})
+    assert prompt is not None and not prompt.command
