@@ -71,6 +71,7 @@ from .const import (
 )
 from .claude_bridge import ClaudeBridge
 from .copy_view import async_register_copy_view
+from .llm_api import async_register_llm_api
 from .notify_target import resolve_notify_target
 from .skill import SkillConnector
 
@@ -153,6 +154,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     manager = SchlaueAntwortenManager(hass, entry)
     await manager.async_setup()
     hass.data[DOMAIN][entry.entry_id] = manager
+    # Voice satellites (e.g. Gemini Live) can pick this API for their tools
+    entry.async_on_unload(async_register_llm_api(hass))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
