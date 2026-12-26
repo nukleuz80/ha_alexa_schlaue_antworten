@@ -48,8 +48,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import threading
 import time
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 import uuid
 
@@ -716,6 +718,66 @@ def _history_text(content: object, role: str) -> str:
     return text
 
 
+AGENT_IMAGES_REPO = Path(
+    os.environ.get("CLAUDE_ALEXA_IMAGES_REPO", "/mnt/ha_config/ha_ai_code_sessions_repo")
+)
+HA_CONFIG_DIR = Path(os.environ.get("CLAUDE_ALEXA_HA_CONFIG", "/mnt/ha_config"))
+_IMAGES: list = []  # [module or None], loaded once on first use
+
+
+def _image_module() -> Any:
+    """Return the Agent Sessions image helper, None if it is not available."""
+    if not _IMAGES:
+        module = None
+        try:
+            if str(AGENT_IMAGES_REPO) not in sys.path:
+                sys.path.insert(0, str(AGENT_IMAGES_REPO))
+            from tools import agent_images as module  # noqa: PLC0415
+
+            module.set_ha_config(HA_CONFIG_DIR)
+        except Exception as err:  # noqa: BLE001 - pictures are optional
+            _LOGGER.warning("Pictures in the history are off: %s", err)
+            module = None
+        _IMAGES.append(module)
+    return _IMAGES[0]
+
+
+def _image_blocks(content: object) -> list[dict]:
+    """Return the image blocks of a message, also those inside tool results."""
+    found: list[dict] = []
+    if not isinstance(content, list):
+        return found
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "image":
+            found.append(block)
+        elif block.get("type") == "tool_result":
+            found.extend(_image_blocks(block.get("content")))
+    return found
+
+
+def _image_markdown(content: object) -> str:
+    """Save the pictures of a message and return them as markdown lines."""
+    blocks = _image_blocks(content)
+    module = _image_module() if blocks else None
+    if module is None:
+        return ""
+    lines = []
+    for block in blocks:
+        source = block.get("source")
+        if not isinstance(source, dict) or source.get("type") != "base64":
+            continue
+        try:
+            markdown = module.markdown(module.save_base64(str(source.get("data") or "")))
+        except Exception as err:  # noqa: BLE001 - one bad picture must not hide the rest
+            _LOGGER.warning("Picture in the history skipped: %s", err)
+            continue
+        if markdown:
+            lines.append(markdown)
+    return "\n\n".join(lines)
+
+
 def session_history(session_id: str, limit: int) -> list[dict] | None:
     """Return the last messages of a Claude session from its transcript.
 
@@ -751,6 +813,16 @@ def session_history(session_id: str, limit: int) -> list[dict] | None:
             continue
         message = entry.get("message") or {}
         text = _history_text(message.get("content"), role)
+        pictures = _image_markdown(message.get("content"))
+        if pictures and not text and role == "user":
+            # Pictures of a tool result (screenshot, a PNG that was read) belong
+            # to what the agent just did, not to something the user said
+            if messages and messages[-1]["role"] == "assistant":
+                messages[-1]["text"] += "\n\n" + pictures
+                continue
+            role = "assistant"
+        elif pictures:
+            text = f"{text}\n\n{pictures}" if text else pictures
         if not text:
             continue
         stamp = str(entry.get("timestamp") or "")

@@ -64,3 +64,55 @@ def test_history_rejects_unknown_or_bad_ids(bridge: ModuleType, tmp_path: Path) 
     """Only real session ids are looked up; path tricks find nothing."""
     assert bridge.session_history("../../etc/passwd", 10) is None
     assert bridge.session_history(SESSION, 10) is None
+
+
+def test_history_shows_pictures(
+    bridge: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pictures of tool results hang at the agent's message, others stay own."""
+    saved: list[str] = []
+
+    class Images:
+        @staticmethod
+        def save_base64(data: str) -> str:
+            saved.append(data)
+            return f"/local/x/{data}.jpg"
+
+        @staticmethod
+        def markdown(url: str | None) -> str:
+            return f"![Bild]({url})" if url else ""
+
+    monkeypatch.setattr(bridge, "_IMAGES", [Images])
+    image = lambda data: {  # noqa: E731
+        "type": "image", "source": {"type": "base64", "data": data},
+    }
+    _write(
+        tmp_path,
+        [
+            {"type": "user", "timestamp": "t1", "message": {"content": [
+                {"type": "text", "text": "Schau mal"}, image("a")]}},
+            {"type": "assistant", "timestamp": "t2", "message": {"id": "m1", "content": [
+                {"type": "text", "text": "Ich sehe nach."},
+                {"type": "tool_use", "name": "Read", "input": {}}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "content": [image("b")]}]}},
+        ],
+    )
+    history = bridge.session_history(SESSION, 60)
+    assert history == [
+        {"role": "user", "text": "Schau mal\n\n![Bild](/local/x/a.jpg)", "time": "t1"},
+        {"role": "assistant",
+         "text": "Ich sehe nach.\n\n![Bild](/local/x/b.jpg)", "time": "t2"},
+    ]
+
+
+def test_history_without_picture_helper_is_unchanged(
+    bridge: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bridge, "_IMAGES", [None])
+    _write(tmp_path, [{"type": "user", "timestamp": "t", "message": {"content": [
+        {"type": "text", "text": "Hi"},
+        {"type": "image", "source": {"type": "base64", "data": "a"}}]}}])
+    assert bridge.session_history(SESSION, 5) == [
+        {"role": "user", "text": "Hi", "time": "t"}
+    ]
