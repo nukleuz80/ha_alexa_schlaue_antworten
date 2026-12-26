@@ -117,3 +117,33 @@ def test_history_without_picture_helper_is_unchanged(
     assert bridge.session_history(SESSION, 5) == [
         {"role": "user", "text": "Hi", "time": "t"}
     ]
+
+
+def test_history_shows_published_artifact_as_link(
+    bridge: ModuleType, tmp_path: Path
+) -> None:
+    """A published artifact becomes its own message with a markdown link."""
+    result = json.dumps({
+        "history": ["v1"], "seq": 2, "title": "Mein [Plan]",
+        "url": "https://claude.ai/artifact/AbC123",
+    })
+    other = json.dumps({"title": "x", "url": "https://claude.ai/artifact/Zzz"})
+    use = lambda tid, name: {  # noqa: E731
+        "type": "assistant", "timestamp": "2026-12-26T10:00:00Z",
+        "message": {"id": tid, "content": [
+            {"type": "tool_use", "id": tid, "name": name, "input": {}}]},
+    }
+    res = lambda tid, text: {  # noqa: E731
+        "type": "user", "timestamp": "2026-12-26T10:00:05Z",
+        "message": {"content": [{"type": "tool_result", "tool_use_id": tid,
+                                 "content": [{"type": "text", "text": text}]}]},
+    }
+    _write(tmp_path, [
+        use("t1", "mcp__claude-artifacts__edit_version"), res("t1", result),
+        use("t2", "mcp__claude-artifacts__read_artifact"), res("t2", other),
+    ])
+    messages = bridge.session_history(SESSION, 10)
+    assert messages == [{
+        "role": "assistant", "text": "[📄 Mein Plan](https://claude.ai/artifact/AbC123)",
+        "time": "2026-12-26T10:00:05Z",
+    }]

@@ -780,6 +780,44 @@ def _image_markdown(content: object) -> str:
     return "\n\n".join(lines)
 
 
+ARTIFACT_TOOLS = ("publish_version", "edit_version", "publish_files")
+RE_ARTIFACT_URL = re.compile(r"^https://claude\.ai/artifact/[A-Za-z0-9_-]+$")
+
+
+def _artifact_links(content: object, tools: dict[str, str]) -> list[str]:
+    """Return markdown links of artifacts that a tool result published."""
+    links: list[str] = []
+    if not isinstance(content, list):
+        return links
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "tool_result":
+            continue
+        inner = block.get("content")
+        texts = [inner] if isinstance(inner, str) else [
+            item.get("text") for item in inner or []
+            if isinstance(item, dict) and item.get("type") == "text"
+        ] if isinstance(inner, list) else []
+        for text in texts:
+            if not isinstance(text, str) or not text.lstrip().startswith("{"):
+                continue
+            try:
+                data = json.loads(text)
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            url = str(data.get("url") or "")
+            known = tools.get(str(block.get("tool_use_id") or "")) in ARTIFACT_TOOLS
+            # Same shape as a publish result, if the tool call was cut off
+            looks_published = "history" in data and "seq" in data
+            if not RE_ARTIFACT_URL.match(url) or not (known or looks_published):
+                continue
+            title = re.sub(r"[\[\]]", "", str(data.get("title") or "Artefakt"))
+            title = " ".join(title.split())
+            links.append(f"[📄 {title or 'Artefakt'}]({url})")
+    return links
+
+
 def session_history(session_id: str, limit: int) -> list[dict] | None:
     """Return the last messages of a Claude session from its transcript.
 
@@ -801,6 +839,7 @@ def session_history(session_id: str, limit: int) -> list[dict] | None:
         lines = lines[1:]  # the first line is cut
     messages: list[dict] = []
     index: dict[str, int] = {}
+    tools: dict[str, str] = {}  # tool call id -> short tool name
     for line in lines:
         if not line.strip():
             continue
@@ -815,6 +854,18 @@ def session_history(session_id: str, limit: int) -> list[dict] | None:
             continue
         message = entry.get("message") or {}
         text = _history_text(message.get("content"), role)
+        if role == "assistant" and isinstance(message.get("content"), list):
+            for block in message["content"]:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tools[str(block.get("id") or "")] = str(
+                        block.get("name") or ""
+                    ).rsplit("__", 1)[-1]
+        if role == "user":
+            for link in _artifact_links(message.get("content"), tools):
+                messages.append(
+                    {"role": "assistant", "text": link,
+                     "time": str(entry.get("timestamp") or "")}
+                )
         pictures = _image_markdown(message.get("content")) if role == "user" else ""
         if pictures:
             # A picture of a tool (screenshot, a PNG that was read) is its own
