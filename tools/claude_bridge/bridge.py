@@ -742,24 +742,26 @@ def _image_module() -> Any:
     return _IMAGES[0]
 
 
-def _image_blocks(content: object) -> list[dict]:
-    """Return the image blocks of a message, also those inside tool results."""
+def _tool_images(content: object) -> list[dict]:
+    """Return the images that tools delivered (inside tool results)."""
     found: list[dict] = []
     if not isinstance(content, list):
         return found
     for block in content:
-        if not isinstance(block, dict):
+        if not isinstance(block, dict) or block.get("type") != "tool_result":
             continue
-        if block.get("type") == "image":
-            found.append(block)
-        elif block.get("type") == "tool_result":
-            found.extend(_image_blocks(block.get("content")))
+        inner = block.get("content")
+        if isinstance(inner, list):
+            found.extend(
+                item for item in inner
+                if isinstance(item, dict) and item.get("type") == "image"
+            )
     return found
 
 
 def _image_markdown(content: object) -> str:
-    """Save the pictures of a message and return them as markdown lines."""
-    blocks = _image_blocks(content)
+    """Save the pictures tools delivered and return them as markdown lines."""
+    blocks = _tool_images(content)
     module = _image_module() if blocks else None
     if module is None:
         return ""
@@ -813,16 +815,15 @@ def session_history(session_id: str, limit: int) -> list[dict] | None:
             continue
         message = entry.get("message") or {}
         text = _history_text(message.get("content"), role)
-        pictures = _image_markdown(message.get("content"))
-        if pictures and not text and role == "user":
-            # Pictures of a tool result (screenshot, a PNG that was read) belong
-            # to what the agent just did, not to something the user said
-            if messages and messages[-1]["role"] == "assistant":
-                messages[-1]["text"] += "\n\n" + pictures
-                continue
-            role = "assistant"
-        elif pictures:
-            text = f"{text}\n\n{pictures}" if text else pictures
+        pictures = _image_markdown(message.get("content")) if role == "user" else ""
+        if pictures:
+            # A picture of a tool (screenshot, a PNG that was read) is its own
+            # message of the agent, at the place where the tool delivered it
+            messages.append(
+                {"role": "assistant", "text": pictures,
+                 "time": str(entry.get("timestamp") or "")}
+            )
+        # Pictures the user sent themselves are not shown
         if not text:
             continue
         stamp = str(entry.get("timestamp") or "")

@@ -69,7 +69,7 @@ def test_history_rejects_unknown_or_bad_ids(bridge: ModuleType, tmp_path: Path) 
 def test_history_shows_pictures(
     bridge: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Pictures of tool results hang at the agent's message, others stay own."""
+    """Only tool pictures show, each as its own message of the agent."""
     saved: list[str] = []
 
     class Images:
@@ -94,16 +94,17 @@ def test_history_shows_pictures(
             {"type": "assistant", "timestamp": "t2", "message": {"id": "m1", "content": [
                 {"type": "text", "text": "Ich sehe nach."},
                 {"type": "tool_use", "name": "Read", "input": {}}]}},
-            {"type": "user", "message": {"content": [
+            {"type": "user", "timestamp": "t3", "message": {"content": [
                 {"type": "tool_result", "content": [image("b")]}]}},
         ],
     )
     history = bridge.session_history(SESSION, 60)
     assert history == [
-        {"role": "user", "text": "Schau mal\n\n![Bild](/local/x/a.jpg)", "time": "t1"},
-        {"role": "assistant",
-         "text": "Ich sehe nach.\n\n![Bild](/local/x/b.jpg)", "time": "t2"},
+        {"role": "user", "text": "Schau mal", "time": "t1"},
+        {"role": "assistant", "text": "Ich sehe nach.", "time": "t2"},
+        {"role": "assistant", "text": "![Bild](/local/x/b.jpg)", "time": "t3"},
     ]
+    assert saved == ["b"]  # the user's own picture is never saved
 
 
 def test_history_without_picture_helper_is_unchanged(
